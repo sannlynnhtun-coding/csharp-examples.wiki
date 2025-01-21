@@ -1,35 +1,27 @@
-# **Implementing Custom Authorization in .NET with EF Core Database-First and Token Encryption**
+# Building a Custom Role-Based Authorization System in ASP.NET Core
 
-In this blog, we’ll walk through the **complete implementation** of a custom authorization system in a .NET application using **Entity Framework Core (EF Core) Database-First** approach. We’ll also use **Effortless.Net.Encryption** for token encryption and decryption. This solution includes user registration, login, token generation, and role-based authorization.
-
----
-
-## **Table of Contents**
-1. **Introduction**
-2. **Database Schema**
-3. **Business Logic Flow**
-4. **Token Encryption and Decryption**
-5. **Custom Authorization Attribute**
-6. **User Registration and Login**
-7. **Controller Implementation**
-8. **Conclusion**
+In this blog post, we’ll walk through the implementation of a **custom role-based authorization system** in ASP.NET Core. This system includes user registration, login, role management, and secure endpoint access using custom authorization attributes. Let’s break it down step by step.
 
 ---
 
-## **1. Introduction**
+## Overview of the System
 
-In modern web applications, **authentication** and **authorization** are critical for securing resources. While .NET provides built-in mechanisms like `[Authorize]`, sometimes we need **custom logic** to handle specific requirements. In this blog, we’ll build a custom authorization system that:
-- Uses **EF Core Database-First** to manage users, roles, and permissions.
-- Encrypts and decrypts tokens using **Effortless.Net.Encryption**.
-- Implements **role-based authorization** using custom attributes.
+The system consists of the following components:
+
+1. **Database Schema**: Defines tables for users, roles, role permissions, and user logins.
+2. **Authentication Service**: Handles user login and token generation.
+3. **User Service**: Manages user registration and role assignment.
+4. **Custom Authorization Attribute**: Enforces role-based access control on endpoints.
+5. **Token Service**: Encrypts and decrypts tokens for secure communication.
 
 ---
 
-## **2. Database Schema**
+## Database Schema
 
-We’ll start by defining the database schema. Here are the tables we’ll use:
+The database schema is designed to support users, roles, and their relationships. Here are the tables:
 
-### **2.1. SQL Script for Database Tables**
+### `Tbl_User`
+Stores user information, including username, hashed password, and email.
 
 ```sql
 CREATE TABLE Tbl_User (
@@ -38,13 +30,23 @@ CREATE TABLE Tbl_User (
     Password NVARCHAR(256) NOT NULL, -- Hashed password
     Email NVARCHAR(100) NOT NULL
 );
+```
 
+### `Tbl_Role`
+Stores roles and their descriptions.
+
+```sql
 CREATE TABLE Tbl_Role (
     RoleId INT PRIMARY KEY IDENTITY(1,1),
     RoleName NVARCHAR(50) NOT NULL,
     RoleDescription NVARCHAR(255)
 );
+```
 
+### `Tbl_RolePermission`
+Links users to their roles.
+
+```sql
 CREATE TABLE Tbl_RolePermission (
     RolePermissionId INT PRIMARY KEY IDENTITY(1,1),
     RoleId INT NOT NULL,
@@ -52,7 +54,12 @@ CREATE TABLE Tbl_RolePermission (
     FOREIGN KEY (RoleId) REFERENCES Tbl_Role(RoleId),
     FOREIGN KEY (UserId) REFERENCES Tbl_User(UserId)
 );
+```
 
+### `Tbl_UserLogin`
+Tracks user login sessions.
+
+```sql
 CREATE TABLE Tbl_UserLogin (
     UserLoginId INT PRIMARY KEY IDENTITY(1,1),
     UserId INT NOT NULL,
@@ -65,202 +72,47 @@ CREATE TABLE Tbl_UserLogin (
 
 ---
 
-### **2.2. Scaffold EF Core Models**
+## ApplicationDbContext
 
-Using the EF Core Database-First approach, scaffold the models from the database:
-
-```bash
-dotnet ef dbcontext scaffold "Server=YourServer;Database=YourDatabase;User Id=YourUser;Password=YourPassword;" Microsoft.EntityFrameworkCore.SqlServer --output-dir Models --context-dir Data --context ApplicationDbContext
-```
-
-This generates:
-- `Models/Tbl_User.cs`
-- `Models/Tbl_Role.cs`
-- `Models/Tbl_RolePermission.cs`
-- `Models/Tbl_UserLogin.cs`
-- `Data/ApplicationDbContext.cs`
-
----
-
-## **3. Business Logic Flow**
-
-Here’s the flow of our application:
-
-1. **User Registration**:
-   - Hash the password using **Effortless.Net.Encryption**.
-   - Save the user to `Tbl_User`.
-   - Assign roles to the user in `Tbl_RolePermission`.
-
-2. **User Login**:
-   - Validate the username and password.
-   - Generate a session ID and save it to `Tbl_UserLogin`.
-   - Generate an encrypted token containing `UserId`, `SessionId`, and `Roles`.
-
-3. **Token Validation**:
-   - Decrypt the token.
-   - Validate the session and roles.
-   - Authorize access based on the user's roles.
-
----
-
-## **4. Token Encryption and Decryption**
-
-We’ll use **Effortless.Net.Encryption** to encrypt and decrypt tokens. Here’s the `TokenService` class:
+The `ApplicationDbContext` class maps the database schema to Entity Framework Core entities.
 
 ```csharp
-using Effortless.Net.Encryption;
-using Newtonsoft.Json;
-using System;
-using System.Collections.Generic;
-
-public static class TokenService
+public class ApplicationDbContext : DbContext
 {
-    private static readonly string EncryptionKey = "YourSecretEncryptionKey";
+    public DbSet<TblRole> TblRoles { get; set; }
+    public DbSet<TblRolePermission> TblRolePermissions { get; set; }
+    public DbSet<TblUser> TblUsers { get; set; }
+    public DbSet<TblUserLogin> TblUserLogins { get; set; }
 
-    public static string GenerateToken(int userId, string sessionId, List<string> roles)
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
-        var tokenData = new
-        {
-            UserId = userId,
-            SessionId = sessionId,
-            Roles = roles
-        };
+        // Configure entity relationships and constraints
+        modelBuilder.Entity<TblRolePermission>()
+            .HasOne(rp => rp.Role)
+            .WithMany(r => r.TblRolePermissions)
+            .HasForeignKey(rp => rp.RoleId);
 
-        string jsonToken = JsonConvert.SerializeObject(tokenData);
-        byte[] encryptedBytes = AES.Encrypt(jsonToken, EncryptionKey, Bytes.GenerateSalt());
-        return Convert.ToBase64String(encryptedBytes);
-    }
+        modelBuilder.Entity<TblRolePermission>()
+            .HasOne(rp => rp.User)
+            .WithMany(u => u.TblRolePermissions)
+            .HasForeignKey(rp => rp.UserId);
 
-    public static (int UserId, string SessionId, List<string> Roles) DecryptToken(string encryptedToken)
-    {
-        byte[] encryptedBytes = Convert.FromBase64String(encryptedToken);
-        string jsonToken = AES.Decrypt(encryptedBytes, EncryptionKey, Bytes.GenerateSalt());
-        return JsonConvert.DeserializeObject<(int UserId, string SessionId, List<string> Roles)>(jsonToken);
+        modelBuilder.Entity<TblUserLogin>()
+            .HasOne(ul => ul.User)
+            .WithMany(u => u.TblUserLogins)
+            .HasForeignKey(ul => ul.UserId);
     }
 }
 ```
 
 ---
 
-## **5. Custom Authorization Attribute**
+## Authentication and User Services
 
-The `CustomAuthorizeAttribute` validates the token and checks roles:
-
-```csharp
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.Filters;
-using System;
-using System.Linq;
-
-public class CustomAuthorizeAttribute : Attribute, IAuthorizationFilter
-{
-    private readonly string[] _requiredRoles;
-
-    public CustomAuthorizeAttribute(params string[] requiredRoles)
-    {
-        _requiredRoles = requiredRoles;
-    }
-
-    public void OnAuthorization(AuthorizationFilterContext context)
-    {
-        if (!context.HttpContext.Request.Headers.TryGetValue("Authorization", out var token))
-        {
-            context.Result = new UnauthorizedResult();
-            return;
-        }
-
-        try
-        {
-            var (userId, sessionId, roles) = TokenService.DecryptToken(token);
-
-            using (var db = new ApplicationDbContext())
-            {
-                var session = db.Tbl_UserLogin
-                    .FirstOrDefault(ul => ul.UserId == userId && ul.SessionId == sessionId && ul.SessionExpiredDate > DateTime.UtcNow && ul.LogoutDate == null);
-
-                if (session == null)
-                {
-                    context.Result = new UnauthorizedResult();
-                    return;
-                }
-            }
-
-            if (_requiredRoles.Length > 0 && !_requiredRoles.Any(role => roles.Contains(role)))
-            {
-                context.Result = new ForbidResult();
-                return;
-            }
-
-            context.HttpContext.Items["UserId"] = userId;
-            context.HttpContext.Items["Roles"] = roles;
-        }
-        catch
-        {
-            context.Result = new UnauthorizedResult();
-        }
-    }
-}
-```
-
----
-
-## **6. User Registration and Login**
-
-### **6.1. User Registration**
+### `AuthService`
+Handles user login and token generation.
 
 ```csharp
-using Effortless.Net.Encryption;
-using System;
-using System.Collections.Generic;
-
-public class UserService
-{
-    private readonly ApplicationDbContext _db;
-
-    public UserService(ApplicationDbContext db)
-    {
-        _db = db;
-    }
-
-    public void RegisterUser(string username, string password, string email, List<string> roles)
-    {
-        string hashedPassword = Hash.Create(HashType.SHA256, password, "YourSalt", false);
-
-        var user = new Tbl_User
-        {
-            Username = username,
-            Password = hashedPassword,
-            Email = email
-        };
-
-        _db.Tbl_User.Add(user);
-        _db.SaveChanges();
-
-        foreach (var roleName in roles)
-        {
-            var role = _db.Tbl_Role.FirstOrDefault(r => r.RoleName == roleName);
-            if (role != null)
-            {
-                _db.Tbl_RolePermission.Add(new Tbl_RolePermission
-                {
-                    RoleId = role.RoleId,
-                    UserId = user.UserId
-                });
-            }
-        }
-
-        _db.SaveChanges();
-    }
-}
-```
-
-### **6.2. User Login**
-
-```csharp
-using System;
-using System.Collections.Generic;
-using System.Linq;
-
 public class AuthService
 {
     private readonly ApplicationDbContext _db;
@@ -272,20 +124,20 @@ public class AuthService
 
     public string Login(string username, string password)
     {
-        var user = _db.Tbl_User.FirstOrDefault(u => u.Username == username);
+        var user = _db.TblUsers.FirstOrDefault(u => u.Username == username);
 
-        if (user == null || !Hash.Validate(HashType.SHA256, password, user.Password, "YourSalt", false))
+        if (user == null || !Hash.Verify(HashType.SHA256, password, "YourSalt", false, user.Password))
         {
             throw new UnauthorizedAccessException("Invalid credentials");
         }
 
         string sessionId = Ulid.NewUlid().ToString();
-        var roles = _db.Tbl_RolePermission
+        var roles = _db.TblRolePermissions
             .Where(rp => rp.UserId == user.UserId)
             .Select(rp => rp.Role.RoleName)
             .ToList();
 
-        _db.Tbl_UserLogin.Add(new Tbl_UserLogin
+        _db.TblUserLogins.Add(new TblUserLogin
         {
             UserId = user.UserId,
             SessionId = sessionId,
@@ -300,139 +152,157 @@ public class AuthService
 }
 ```
 
----
-
-## **7. Controller Implementation**
-
-### **7.1. Register Endpoint**
+### `UserService`
+Handles user registration and role assignment.
 
 ```csharp
-using Microsoft.AspNetCore.Mvc;
-using System.Collections.Generic;
-
-[ApiController]
-[Route("api/[controller]")]
-public class AuthController : ControllerBase
-{
-    private readonly UserService _userService;
-
-    public AuthController(UserService userService)
-    {
-        _userService = userService;
-    }
-
-    [HttpPost("register")]
-    public IActionResult Register([FromBody] RegisterRequest request)
-    {
-        try
-        {
-            _userService.RegisterUser(request.Username, request.Password, request.Email, request.Roles);
-            return Ok("User registered successfully!");
-        }
-        catch (Exception ex)
-        {
-            return BadRequest(ex.Message);
-        }
-    }
-}
-
-public class RegisterRequest
-{
-    public string Username { get; set; }
-    public string Password { get; set; }
-    public string Email { get; set; }
-    public List<string> Roles { get; set; }
-}
-```
-
----
-
-### **7.2. Role Endpoint**
-
-```csharp
-using Microsoft.AspNetCore.Mvc;
-
-[ApiController]
-[Route("api/[controller]")]
-public class RoleController : ControllerBase
+public class UserService
 {
     private readonly ApplicationDbContext _db;
 
-    public RoleController(ApplicationDbContext db)
+    public UserService(ApplicationDbContext db)
     {
         _db = db;
     }
 
-    [HttpPost("create")]
-    public IActionResult CreateRole([FromBody] CreateRoleRequest request)
+    public void RegisterUser(string username, string password, string email, List<string> roles)
     {
-        var role = new Tbl_Role
+        string hashedPassword = Hash.Create(HashType.SHA256, password, "YourSalt", false);
+
+        var user = new TblUser
         {
-            RoleName = request.RoleName,
-            RoleDescription = request.RoleDescription
+            Username = username,
+            Password = hashedPassword,
+            Email = email
         };
 
-        _db.Tbl_Role.Add(role);
+        _db.TblUsers.Add(user);
         _db.SaveChanges();
 
-        return Ok("Role created successfully!");
-    }
-}
+        foreach (var roleName in roles)
+        {
+            var role = _db.TblRoles.FirstOrDefault(r => r.RoleName == roleName);
+            if (role != null)
+            {
+                _db.TblRolePermissions.Add(new TblRolePermission
+                {
+                    RoleId = role.RoleId,
+                    UserId = user.UserId
+                });
+            }
+        }
 
-public class CreateRoleRequest
-{
-    public string RoleName { get; set; }
-    public string RoleDescription { get; set; }
+        _db.SaveChanges();
+    }
 }
 ```
 
 ---
 
-### **7.3. Login Endpoint**
+## Token Service
+
+The `TokenService` class handles token generation and decryption using symmetric encryption.
 
 ```csharp
-using Microsoft.AspNetCore.Mvc;
-
-[ApiController]
-[Route("api/[controller]")]
-public class AuthController : ControllerBase
+public static class TokenService
 {
-    private readonly AuthService _authService;
+    private static byte[] key = Convert.FromBase64String("WmPQUr3jhiIv9em4r7NRGF9rzsLnPqrFl6B7vDqwNb0=");
+    private static byte[] iv = Convert.FromBase64String("yzs39jDC0/cvRRaIJCfjyA==");
 
-    public AuthController(AuthService authService)
+    public static string GenerateToken(int userId, string sessionId, List<string> roles)
     {
-        _authService = authService;
+        var tokenData = new
+        {
+            UserId = userId,
+            SessionId = sessionId,
+            Roles = roles
+        };
+
+        string jsonToken = JsonConvert.SerializeObject(tokenData);
+        return Strings.Encrypt(jsonToken, key, iv);
     }
 
-    [HttpPost("login")]
-    public IActionResult Login([FromBody] LoginRequest request)
+    public static (int UserId, string SessionId, List<string> Roles) DecryptToken(string encrypted)
     {
+        var decrypted = Strings.Decrypt(encrypted, key, iv);
+        var result = JsonConvert.DeserializeObject<UserTokenModel>(decrypted);
+        return (result!.UserId, result.SessionId, result.Roles);
+    }
+
+    private class UserTokenModel
+    {
+        public int UserId { get; set; }
+        public string SessionId { get; set; }
+        public List<string> Roles { get; set; }
+    }
+}
+```
+
+---
+
+## Custom Authorization Attribute
+
+The `CustomAuthorizeAttribute` enforces role-based access control on endpoints.
+
+```csharp
+public class CustomAuthorizeAttribute : Attribute, IAuthorizationFilter
+{
+    private readonly string[] _requiredRoles;
+
+    public CustomAuthorizeAttribute(params string[] requiredRoles)
+    {
+        _requiredRoles = requiredRoles;
+    }
+
+    public void OnAuthorization(AuthorizationFilterContext context)
+    {
+        if (!context.HttpContext.Request.Headers.TryGetValue("Authorization", out var token))
+        {
+            context.Result = new UnauthorizedResult(); // 401 Unauthorized
+            return;
+        }
+
         try
         {
-            var token = _authService.Login(request.Username, request.Password);
-            return Ok(new { Token = token });
+            var (userId, sessionId, roles) = TokenService.DecryptToken(token!);
+
+            using (var db = new ApplicationDbContext())
+            {
+                var session = db.TblUserLogins
+                    .FirstOrDefault(ul => ul.UserId == userId && ul.SessionId == sessionId && ul.SessionExpiredDate > DateTime.UtcNow && ul.LogoutDate == null);
+
+                if (session == null)
+                {
+                    context.Result = new UnauthorizedResult(); // 401 Unauthorized
+                    return;
+                }
+            }
+
+            if (_requiredRoles.Length > 0 && !_requiredRoles.Any(role => roles.Contains(role)))
+            {
+                context.Result = new StatusCodeResult(403); // 403 Forbidden
+                return;
+            }
+
+            // Store user information in HttpContext for later use
+            context.HttpContext.Items["UserId"] = userId;
+            context.HttpContext.Items["Roles"] = roles;
         }
-        catch (UnauthorizedAccessException ex)
+        catch
         {
-            return Unauthorized(ex.Message);
+            context.Result = new UnauthorizedResult(); // 401 Unauthorized
         }
     }
-}
-
-public class LoginRequest
-{
-    public string Username { get; set; }
-    public string Password { get; set; }
 }
 ```
 
 ---
 
-### **7.4. Secure Endpoints**
+## Secure Endpoints
+
+The `SecureController` demonstrates how to use the `CustomAuthorizeAttribute` to protect endpoints.
 
 ```csharp
-using Microsoft.AspNetCore.Mvc;
-
 [ApiController]
 [Route("api/[controller]")]
 public class SecureController : ControllerBase
@@ -455,20 +325,8 @@ public class SecureController : ControllerBase
 
 ---
 
-## **8. Conclusion**
+## Conclusion
 
-In this blog, we built a **custom authorization system** in .NET using:
-- **EF Core Database-First** for database management.
-- **Effortless.Net.Encryption** for token encryption and decryption.
-- **Custom Authorization Attributes** for role-based access control.
+This custom role-based authorization system provides a robust way to manage user authentication and authorization in ASP.NET Core. By leveraging hashing, encryption, and custom attributes, we’ve built a secure and scalable solution. You can extend this system further by adding features like password reset, role management, and more.
 
-This solution is highly customizable and can be extended to meet specific business requirements. Whether you’re building a small application or a large enterprise system, this approach provides a solid foundation for secure authentication and authorization.
-
----
-
-Feel free to adapt this implementation to your needs and explore further enhancements like:
-- Refresh tokens.
-- Multi-factor authentication.
-- Integration with external identity providers.
-
-Happy coding! 🚀
+Feel free to adapt this implementation to your specific needs, and let me know if you have any questions or suggestions!
