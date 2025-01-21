@@ -328,5 +328,3 @@ public class SecureController : ControllerBase
 ## Conclusion
 
 This custom role-based authorization system provides a robust way to manage user authentication and authorization in ASP.NET Core. By leveraging hashing, encryption, and custom attributes, we’ve built a secure and scalable solution. You can extend this system further by adding features like password reset, role management, and more.
-
-Feel free to adapt this implementation to your specific needs, and let me know if you have any questions or suggestions!
